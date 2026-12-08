@@ -21,7 +21,7 @@ function badRequest(message) {
 }
 
 // Apply a patch to a task document (not saved). Returns the list of changes for the history.
-// patch: { status, naReason, remark, startDate, completedDate, dueDate, unlockDueDate, priority, assignedTo, plannedHours }
+// patch: { status, naReason, remark, startDate, completedDate, dueDate, unlockDueDate, priority, assignedTo, plannedHours, hirePaidUpTo }
 // `remark` adds a remark to the log (with the new status when given together); remarks are never edited.
 // `user` is who makes the change (for the remark log).
 async function applyTaskPatch(task, patch, { session, user = null } = {}) {
@@ -83,6 +83,29 @@ async function applyTaskPatch(task, patch, { session, user = null } = {}) {
       task.dueOverridden = true;
     }
     task.reminderSent = [];
+  }
+
+  // Hire payment: the date the payment covers up to (e.g. a shorter balance, or a day-by-day payment).
+  // The later payments start from it; null goes back to the period the hire terms give.
+  if (patch.hirePaidUpTo !== undefined) {
+    const h = task.hire || {};
+    if (!h.from) throw badRequest('Only a hire payment of a voyage with hire terms has a "paid up to" date');
+    const before = h.paidUpToSet ? h.to : null;
+    if (patch.hirePaidUpTo === null || patch.hirePaidUpTo === '') {
+      if (h.paidUpToSet) {
+        task.hire.paidUpToSet = false;
+        changes.push({ field: 'hirePaidUpTo', from: before, to: null, note: 'Paid up to: back to the hire terms' });
+      }
+    } else {
+      if (!isDate(patch.hirePaidUpTo)) throw badRequest('Paid up to must be a date YYYY-MM-DD');
+      if (patch.hirePaidUpTo <= h.from) throw badRequest(`Paid up to must be after the start of the period (${h.from})`);
+      if (!h.paidUpToSet || h.to !== patch.hirePaidUpTo) {
+        task.hire.to = patch.hirePaidUpTo;
+        task.hire.days = engine.daysBetween(h.from, patch.hirePaidUpTo);
+        task.hire.paidUpToSet = true;
+        changes.push({ field: 'hirePaidUpTo', from: before, to: patch.hirePaidUpTo });
+      }
+    }
   }
 
   if (patch.status !== undefined && patch.status !== task.status) {

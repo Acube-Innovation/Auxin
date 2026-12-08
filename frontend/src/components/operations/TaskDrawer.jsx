@@ -7,19 +7,19 @@ import { OPS_ADMIN, OPS_MANAGERS, hasRole } from "../../config/opsRoles";
 import { TaskHours, TimerButtons, useNow } from "./TaskTimer";
 import OpsTaskService, { TASK_STATUS_LABEL, TASK_STATUSES } from "../../services/OpsTaskService";
 import { useToast } from "../../context/ToastContext";
-import { BUCKET_BY_KEY, DATE_FIELD_LABEL, TIMER_LABEL, formatInstant, formatLocalDate, ruleText, workedText } from "../../utils/opsFormat";
+import { BUCKET_BY_KEY, DATE_FIELD_LABEL, HIRE_KIND_LABEL, TIMER_LABEL, formatInstant, formatLocalDate, ruleText, workedText } from "../../utils/opsFormat";
 import styles from "../../pages/operations/masters/Masters.module.css";
 
 const FIELD_NAME = {
   status: "Status", priority: "Priority", dueDate: "Due date", dueOverridden: "Due date lock", startDate: "Start date",
-  completedDate: "Completed on", assignedTo: "Assigned to", remarks: "Remarks", remark: "Remark added", verified: "Checked by manager", naReason: "N/A reason", attachment: "File", linkedValue: "Recorded time", timer: "Timer", plannedHours: "Planned hours",
+  completedDate: "Completed on", assignedTo: "Assigned to", remarks: "Remarks", remark: "Remark added", verified: "Checked by manager", naReason: "N/A reason", attachment: "File", linkedValue: "Recorded time", timer: "Timer", plannedHours: "Planned hours", hirePaidUpTo: "Hire paid up to",
 };
 
 function historyText(h, empName, officeTz) {
   const v = (x) => {
     if (x == null || x === "") return "—";
     if (h.field === "status") return TASK_STATUS_LABEL[x] || x;
-    if (["dueDate", "startDate", "completedDate"].includes(h.field)) return formatLocalDate(x) || x;
+    if (["dueDate", "startDate", "completedDate", "hirePaidUpTo"].includes(h.field)) return formatLocalDate(x) || x;
     if (h.field === "assignedTo") return (Array.isArray(x) ? x : [x]).map(empName).join(", ") || "nobody";
     if (h.field === "dueOverridden") return x ? "set by hand" : "follows the rule";
     if (h.field === "linkedValue") return formatInstant(x, officeTz, { withUtc: false });
@@ -55,6 +55,7 @@ function TaskDrawer({ taskId, employees = [], officeTz = "Asia/Kolkata", onClose
       setForm({
         priority: t.priority, startDate: t.startDate || "", dueDate: t.dueDate || "", completedDate: t.completedDate || "",
         assignedTo: (t.assignedTo || []).map((a) => a._id), plannedHours: t.plannedHours ?? "",
+        hirePaidUpTo: t.hire?.to || "", // null = back to the hire terms
       });
       setError("");
     } catch (e) { setError(e.message); }
@@ -79,6 +80,10 @@ function TaskDrawer({ taskId, employees = [], officeTz = "Asia/Kolkata", onClose
     if (JSON.stringify(form.assignedTo) !== JSON.stringify((task.assignedTo || []).map((a) => a._id))) patch.assignedTo = form.assignedTo;
     if (newRemark.trim()) patch.remark = newRemark.trim(); // a remark typed but not added yet is saved too
     if (String(form.plannedHours) !== String(task.plannedHours ?? "")) patch.plannedHours = form.plannedHours === "" ? null : Number(form.plannedHours);
+    if (task.hire?.from) {
+      if (form.hirePaidUpTo === null && task.hire.paidUpToSet) patch.hirePaidUpTo = null;
+      else if (form.hirePaidUpTo && form.hirePaidUpTo !== task.hire.to) patch.hirePaidUpTo = form.hirePaidUpTo;
+    }
     if (!Object.keys(patch).length) { onClose(); return; }
     setSaving(true);
     try {
@@ -152,7 +157,7 @@ function TaskDrawer({ taskId, employees = [], officeTz = "Asia/Kolkata", onClose
             {task.code && <span className={styles.mono}>{task.code}</span>}
             {b && <span className={styles.chip} style={{ background: b.bg, color: b.color, border: b.border ? `1px dashed ${b.border}` : "none" }}>{b.label}</span>}
             <span className={styles.subtle}>
-              {[task.stage?.name, task.portCall?.port?.name, task.anchor?.event ? `Rule: ${ruleText(task.anchor.event, task.offsetDays, task.recurrence)}` : "Ad-hoc task"].filter(Boolean).join(" · ")}
+              {[task.stage?.name, task.portCall?.port?.name, task.hire?.from ? "Rule: the voyage's hire terms" : task.anchor?.event ? `Rule: ${ruleText(task.anchor.event, task.offsetDays, task.recurrence)}` : "Ad-hoc task"].filter(Boolean).join(" · ")}
             </span>
             {task.overdueDays > 0 && <span className={`${styles.chip} ${styles.chipHigh}`}>{task.overdueDays} day(s) {task.status === "DONE" ? "late" : "overdue"}</span>}
           </div>
@@ -185,6 +190,18 @@ function TaskDrawer({ taskId, employees = [], officeTz = "Asia/Kolkata", onClose
               {task.dueOverridden && task.anchor?.event && canEdit && <button type="button" className={styles.btnLink} onClick={unlock}>Use the rule again ({ruleText(task.anchor.event, task.offsetDays)})</button>}
               {!task.dueOverridden && task.anchor?.event && <div className={styles.hint}>Changing it locks the date: later key-date changes will not move it.</div>}
             </div>
+            {task.hire?.from && (
+              <div className={styles.field} data-testid="hire-period">
+                <label>Hire paid up to {task.hire.paidUpToSet && <span className={styles.defaulted}>entered by hand</span>}</label>
+                <input type="date" className={styles.input} min={task.hire.from} value={form.hirePaidUpTo ?? task.hire.to} disabled={!canEdit} aria-label="Hire paid up to"
+                  onChange={(e) => setForm({ ...form, hirePaidUpTo: e.target.value })} />
+                <div className={styles.hint}>
+                  {HIRE_KIND_LABEL[task.hire.kind] || "Hire"}: covers {formatLocalDate(task.hire.from)} → {formatLocalDate(task.hire.to)} ({task.hire.days} day{task.hire.days === 1 ? "" : "s"}).
+                  {" "}Change it when a different period was paid (e.g. the balance, or day by day); the next payments start from it.
+                </div>
+                {task.hire.paidUpToSet && canEdit && <button type="button" className={styles.btnLink} onClick={() => setForm({ ...form, hirePaidUpTo: null })}>Use the hire terms again</button>}
+              </div>
+            )}
             <div className={styles.field}>
               <label>Start date</label>
               <input type="date" className={styles.input} value={form.startDate} disabled={!canEdit} aria-label="Start date" onChange={(e) => setForm({ ...form, startDate: e.target.value })} />

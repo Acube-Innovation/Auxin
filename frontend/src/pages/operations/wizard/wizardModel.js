@@ -27,6 +27,9 @@ export const emptyRow = (type = "LOADING") => ({ key: newKey(), _id: null, port:
 export const emptyCargo = () => ({ key: newKey(), description: "", quantity: "", unit: "MT", packages: "", packageUnit: "", remarks: "" });
 const emptyHandover = () => ({ place: "", port: null, estimated: null });
 const emptyCustomer = () => ({ client: null, contactName: "", email: "", phone: "" });
+// Hire payment terms (client change 8-Dec-2026). All empty = the template's fixed cycle.
+const emptyHire = () => ({ firstPeriodDays: "", firstDueDays: "", nextPeriodDays: "", payBeforeDays: "" });
+const HIRE_KEYS = ["firstPeriodDays", "firstDueDays", "nextPeriodDays", "payBeforeDays"];
 
 export function emptyForm() {
   return {
@@ -44,6 +47,7 @@ export function emptyForm() {
     rows: [emptyRow("LOADING"), emptyRow("DISCHARGING")],
     delivery: emptyHandover(),
     redelivery: emptyHandover(),
+    hire: emptyHire(),
     remarks: "",
   };
 }
@@ -78,6 +82,7 @@ export function fromVoyage(v) {
     rows: rows.length ? rows : [emptyRow("LOADING"), emptyRow("DISCHARGING")], // a draft saved from Cargo has none yet
     delivery: handover(v.delivery),
     redelivery: handover(v.redelivery),
+    hire: Object.fromEntries(HIRE_KEYS.map((k) => [k, v.hire?.[k] ?? ""])),
     remarks: v.remarks || "",
   };
 }
@@ -103,6 +108,7 @@ export function voyagePayload(form) {
     })),
     delivery: { place: form.delivery.place, port: val(form.delivery.port), estimated: form.delivery.estimated },
     redelivery: { place: form.redelivery.place, port: val(form.redelivery.port), estimated: form.redelivery.estimated },
+    hire: Object.fromEntries(HIRE_KEYS.map((k) => [k, num(form.hire[k])])),
     remarks: form.remarks,
   };
 }
@@ -141,6 +147,11 @@ export function stepError(step, form, { settings } = {}) {
     const d = form.delivery.estimated;
     const r = form.redelivery.estimated;
     if (d && r && r < d) return "Re-delivery cannot be before delivery";
+    const h = form.hire;
+    for (const [k, label, min] of [["firstPeriodDays", "First hire period", 1], ["firstDueDays", "First hire due", 0], ["nextPeriodDays", "Later hire period", 1], ["payBeforeDays", "Later hire due", 0]]) {
+      if (h[k] !== "" && !(Number.isInteger(Number(h[k])) && Number(h[k]) >= min)) return `${label}: enter a whole number of days (${min} or more)`;
+    }
+    if (HIRE_KEYS.some((k) => h[k] !== "") && (h.firstPeriodDays === "" || h.nextPeriodDays === "")) return "Hire terms: enter both the first hire period and the later hire period, or leave the hire fields empty";
   }
   if (step === 3) {
     // Rows without a port are not saved; a row with dates or quantities but no port is a mistake

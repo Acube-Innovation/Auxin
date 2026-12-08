@@ -2,7 +2,8 @@ import React from "react";
 import RotationTimeline from "../../../components/operations/RotationTimeline";
 import ActivatePanel from "./ActivatePanel";
 import TodayChecksCard from "./TodayChecksCard";
-import { BUCKETS, formatInstant, formatInstantDate, laycanText } from "../../../utils/opsFormat";
+import { BUCKETS, HIRE_KIND_LABEL, REDELIVERY_SOURCE_LABEL, formatInstant, formatInstantDate, formatLocalDate, hireTermsText, laycanText } from "../../../utils/opsFormat";
+import { TASK_STATUS_LABEL } from "../../../services/OpsTaskService";
 import styles from "../masters/Masters.module.css";
 import ws from "./Workspace.module.css";
 
@@ -74,6 +75,12 @@ function OverviewTab({ voyage, officeTz, canEdit, onOpenTasks, onActivated, onOp
             <Row key={label} label={label}>
               {[h?.place, h?.port?.name].filter(Boolean).join(" · ") || "—"}
               <div className={styles.note}>Est. {at(h?.estimated, h?.timeZone)}{h?.actual ? ` · Actual ${at(h.actual, h.timeZone)}` : ""}</div>
+              {label === "Re-delivery" && voyage.redeliveryUsed?.at && (
+                <div className={styles.note} data-testid="redelivery-used">
+                  <b>Used for re-delivery tasks and hire:</b> {at(voyage.redeliveryUsed.at, voyage.redeliveryUsed.timeZone)}
+                  {" "}({REDELIVERY_SOURCE_LABEL[voyage.redeliveryUsed.source] || voyage.redeliveryUsed.source}{voyage.redeliveryUsed.port ? `, ${voyage.redeliveryUsed.port}` : ""})
+                </div>
+              )}
             </Row>
           ))}
           <Row label="Bunkers">
@@ -82,6 +89,28 @@ function OverviewTab({ voyage, officeTz, canEdit, onOpenTasks, onActivated, onOp
           </Row>
         </div>
       </div>
+
+      {voyage.hirePlan && (
+        <div className={styles.card} style={{ marginTop: 14 }} data-testid="hire-plan">
+          <div className={ws.sectionTitle}>Hire payments <span className={styles.subtle} style={{ fontWeight: 400 }}>· {hireTermsText(voyage.hirePlan.terms)}</span></div>
+          {voyage.hirePlan.payments.length === 0 ? <div className={styles.subtle}>The schedule starts once the delivery date is entered.</div> : (
+            <table className={styles.table}>
+              <thead><tr><th>#</th><th>Payment</th><th>Due</th><th>Covers</th><th>Status</th></tr></thead>
+              <tbody>{voyage.hirePlan.payments.map((p) => (
+                <tr key={p.index}>
+                  <td>{p.index + 1}</td>
+                  <td>{HIRE_KIND_LABEL[p.kind]}</td>
+                  <td>{formatLocalDate(p.dueDate)}</td>
+                  <td>{formatLocalDate(p.from)} → paid up to {formatLocalDate(p.to)} ({p.days} day{p.days === 1 ? "" : "s"}){p.paidUpToSet ? " · entered by hand" : ""}</td>
+                  <td>{p.taskId ? (TASK_STATUS_LABEL[p.status] || p.status) : <span className={styles.subtle}>task appears a week before it is due</span>}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          )}
+          {voyage.hirePlan.openEnded && <div className={styles.note}>Re-delivery is not known yet: only the first payments are listed.</div>}
+          <div className={styles.note}>Payments follow the re-delivery date above. Enter “Hire paid up to” on a payment (task panel) when a different period was paid; the next payments start from it.</div>
+        </div>
+      )}
     </div>
   );
 }

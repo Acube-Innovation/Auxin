@@ -8,16 +8,18 @@ const VoyageTask = require('../../models/ops/VoyageTask');
 const engine = require('./dueDateEngine');
 const { stopOnClose } = require('./taskTimer');
 const { RECURRING_LOOKAHEAD_DAYS } = require('./config');
+const hire = require('./hireSchedule');
 const { DateTime } = require('luxon');
 
 const idOf = (v) => (v ? String(v._id || v) : null);
+const CYCLE_ENDED = 'After the end of the recurring cycle';
 
 async function generateRecurring(voyageId, { session, user = null } = {}) {
   const voyage = await Voyage.findById(voyageId).session(session || null);
-  if (!voyage || voyage.status !== 'ACTIVE') return { created: 0, closed: 0 };
+  if (!voyage || voyage.status !== 'ACTIVE') return { created: 0, closed: 0, reopened: 0 };
   const series = await VoyageTask.find({ voyage: voyage._id, 'recurrence.everyDays': { $gt: 0 }, recurrenceIndex: { $ne: null } })
     .sort({ recurrenceIndex: 1 }).session(session || null);
-  if (!series.length) return { created: 0, closed: 0 };
+  if (!series.length) return { created: 0, closed: 0, reopened: 0 };
   const portCalls = await PortCall.find({ voyage: voyage._id }).populate('port', 'name').sort({ seq: 1 }).session(session || null).lean();
   const limit = DateTime.fromISO(engine.todayIn()).plus({ days: RECURRING_LOOKAHEAD_DAYS }).toISODate();
 
@@ -31,16 +33,19 @@ async function generateRecurring(voyageId, { session, user = null } = {}) {
   const now = new Date();
   const docs = [];
   let closed = 0;
+  let reopened = 0;
   for (const tasks of groups.values()) {
     const base = tasks[0];
     if (base.status === 'NA') continue; // the whole series was marked not applicable
     const pc = base.portCall ? portCalls.find((p) => idOf(p) === idOf(base.portCall)) : null;
-    const dates = engine.recurringDueDates(base, voyage, pc, portCalls);
+    // Hire payments of a voyage with hire terms follow the hire schedule; other series repeat every N days
+    const plan = hire.isHireTask(base) ? hire.hireSchedule(voyage, portCalls, tasks) : null;
+    const dates = plan ? plan.map((e) => e.dueDate) : engine.recurringDueDates(base, voyage, pc, portCalls);
     const have = new Set(tasks.map((t) => t.recurrenceIndex));
     dates.forEach((d, k) => {
       if (have.has(k) || d > limit) return;
       const n = k + 1;
-      const label = `${base.baseName || base.name} #${n}`;
+      const label = plan ? hire.nameOf(plan[k], base.baseName || base.name) : `${base.baseName || base.name} #${n}`;
       docs.push({
         voyage: voyage._id, portCall: base.portCall, template: base.template, code: base.code,
         name: pc && pc.port ? `${pc.port.name} – ${label}` : label, baseName: label,
@@ -48,16 +53,35 @@ async function generateRecurring(voyageId, { session, user = null } = {}) {
         anchor: base.anchor, offsetDays: base.offsetDays, recurrence: base.recurrence, recurrenceIndex: k,
         dueDate: d, priority: base.priority, plannedHours: base.plannedHours ?? null, reminderProfile: base.reminderProfile,
         linkedField: base.linkedField, autoCompleteOnField: base.autoCompleteOnField, assignedTo: base.assignedTo,
-        history: [{ at: now, by: user ? user._id : null, field: 'created', note: `Recurring task #${n} generated (every ${base.recurrence.everyDays} days)`, auto: true }],
+        ...(plan ? { hire: { kind: plan[k].kind, from: plan[k].from, to: plan[k].to, days: plan[k].days, paidUpToSet: false } } : {}),
+        history: [{ at: now, by: user ? user._id : null, field: 'created', note: plan ? `Hire payment #${n} generated (${plan[k].from} to ${plan[k].to}, ${plan[k].days} day${plan[k].days === 1 ? '' : 's'})` : `Recurring task #${n} generated (every ${base.recurrence.everyDays} days)`, auto: true }],
         createdBy: user ? user._id : null,
       });
     });
-    // Instances beyond the (new) end of the cycle are no longer needed
+    // Instances beyond the (new) end of the cycle are no longer needed; ones closed by an earlier, shorter
+    // cycle are opened again when the cycle grows back (re-delivery moved later again)
     for (const t of tasks) {
+      if (t.recurrenceIndex > 0 && t.recurrenceIndex < dates.length && t.status === 'NA' && t.naReason === CYCLE_ENDED) {
+        const k = t.recurrenceIndex;
+        t.history.push({ at: now, by: user ? user._id : null, field: 'status', from: 'NA', to: 'NOT_STARTED', note: 'Needed again: the recurring cycle grew (re-delivery moved later)', auto: true });
+        t.status = 'NOT_STARTED';
+        t.naReason = '';
+        t.dueDate = dates[k];
+        t.reminderSent = [];
+        if (plan) {
+          t.hire = { kind: plan[k].kind, from: plan[k].from, to: plan[k].to, days: plan[k].days, paidUpToSet: false };
+          const label = hire.nameOf(plan[k], base.baseName || base.name);
+          t.baseName = label;
+          t.name = pc && pc.port ? `${pc.port.name} – ${label}` : label;
+        }
+        await t.save({ session });
+        reopened++;
+        continue;
+      }
       if (t.recurrenceIndex > 0 && t.recurrenceIndex >= dates.length && dates.length && ['NOT_STARTED', 'INITIATED', 'AWAITING'].includes(t.status)) {
         t.history.push({ at: now, by: user ? user._id : null, field: 'status', from: t.status, to: 'NA', note: 'After the end of the recurring cycle (re-delivery moved)', auto: true });
         t.status = 'NA';
-        t.naReason = 'After the end of the recurring cycle';
+        t.naReason = CYCLE_ENDED;
         const stopped = stopOnClose(t);
         if (stopped) t.history.push(stopped);
         await t.save({ session });
@@ -66,7 +90,7 @@ async function generateRecurring(voyageId, { session, user = null } = {}) {
     }
   }
   if (docs.length) await VoyageTask.insertMany(docs, { session });
-  return { created: docs.length, closed };
+  return { created: docs.length, closed, reopened };
 }
 
 module.exports = { generateRecurring };

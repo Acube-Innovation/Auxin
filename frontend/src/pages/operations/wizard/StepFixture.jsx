@@ -1,7 +1,8 @@
 import React from "react";
 import Select from "react-select";
 import { PortDateTimeInput, ZoneDateInput } from "../../../components/operations/PortDateTimeInput";
-import { zoneLabel } from "../../../utils/opsTime";
+import { toDateInput, zoneLabel } from "../../../utils/opsTime";
+import { HIRE_KIND_LABEL, formatLocalDate, hirePreview } from "../../../utils/opsFormat";
 import { clientOption } from "./wizardModel";
 import PickOrAdd from "./PickOrAdd";
 import styles from "../masters/Masters.module.css";
@@ -29,6 +30,21 @@ function StepFixture({ form, update, opts, officeTz, isOperator, quickAdd }) {
     return next;
   });
 
+  const setHire = (k) => (e) => update((f) => ({ ...f, hire: { ...f.hire, [k]: e.target.value } }));
+  const hireField = (k, label, placeholder, hint) => (
+    <div className={styles.field}>
+      <label htmlFor={`wz-hire-${k}`}>{label}</label>
+      <input id={`wz-hire-${k}`} type="number" min="0" step="1" className={styles.input} value={form.hire[k]} onChange={setHire(k)} placeholder={placeholder} />
+      <div className={styles.hint}>{hint}</div>
+    </div>
+  );
+  const deliveryDate = form.delivery.estimated ? toDateInput(form.delivery.estimated, form.delivery.port?.timeZone || officeTz) : null;
+  // Re-delivery as the server uses it: the last discharge port's ETS (ETC) when the rotation has one, else the estimate
+  const lastDp = [...form.rows].reverse().find((r) => r.port && r.type === "DISCHARGING" && (r.planned.ets || r.planned.etc));
+  const redeliveryDate = lastDp ? toDateInput(lastDp.planned.ets || lastDp.planned.etc, lastDp.port.timeZone || officeTz)
+    : form.redelivery.estimated ? toDateInput(form.redelivery.estimated, form.redelivery.port?.timeZone || officeTz) : null;
+  const preview = hirePreview(form.hire, deliveryDate, redeliveryDate);
+
   const handover = (which, title) => {
     const h = form[which];
     const zone = h.port?.timeZone || officeTz;
@@ -49,6 +65,7 @@ function StepFixture({ form, update, opts, officeTz, isOperator, quickAdd }) {
           <div className={`${styles.field} ${styles.full}`}>
             <label>Estimated date and time</label>
             <PortDateTimeInput value={h.estimated} zone={zone} onChange={(iso) => setHandover(which, { estimated: iso })} ariaLabel={`${title} estimated`} />
+            {which === "redelivery" && <div className={styles.hint}>Re-delivery tasks and hire use this date only until the last discharge port has an ETS; then they follow that ETS (and its ATD once sailed).</div>}
           </div>
         </div>
       </div>
@@ -124,6 +141,23 @@ function StepFixture({ form, update, opts, officeTz, isOperator, quickAdd }) {
           {handover("redelivery", "Re-delivery")}
         </div>
       </div>
+
+      {section("Hire payment terms", "as per the charter party; leave empty to use the standard cycle")}
+      {hireField("firstPeriodDays", "First hire period (days)", "e.g. 10 or 20", "The first hire covers this many days from delivery")}
+      {hireField("firstDueDays", "First hire due (days after delivery)", "e.g. 3", "Empty = due on the delivery day")}
+      {hireField("nextPeriodDays", "Later hire period (days)", "e.g. 10", "Each later hire covers this many days, paid in advance")}
+      {hireField("payBeforeDays", "Later hire due (days before the paid period ends)", "1", "To be paid before the previous paid hire expires. Empty = 1")}
+      {preview.length > 0 && (
+        <div className={`${styles.field} ${styles.full}`} data-testid="hire-preview">
+          <label>First payments <span className={styles.subtle} style={{ fontWeight: 400 }}>· from the estimated delivery{redeliveryDate ? (lastDp ? ` and re-delivery (${lastDp.port.name || "last discharge port"} ETS)` : " and the estimated re-delivery") : ""}; near re-delivery the balance is paid, then day by day if the vessel is later</span></label>
+          <table className={styles.table} style={{ maxWidth: 640 }}>
+            <thead><tr><th>#</th><th>Payment</th><th>Due</th><th>Covers</th></tr></thead>
+            <tbody>{preview.map((p, i) => (
+              <tr key={i}><td>{i + 1}</td><td>{HIRE_KIND_LABEL[p.kind]}</td><td>{formatLocalDate(p.dueDate)}</td><td>{formatLocalDate(p.from)} → {formatLocalDate(p.to)} ({p.days} day{p.days === 1 ? "" : "s"})</td></tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
 
       <div className={`${styles.field} ${styles.full}`}>
         <label>Remarks</label>
