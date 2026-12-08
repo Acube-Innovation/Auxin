@@ -151,6 +151,25 @@ async function normaliseVoyage(body, current = null) {
     ['actual delivery', deliveryAt.actual, 'Actual re-delivery', redeliveryAt.actual],
   ]);
 
+  if (has(b, 'hire')) {
+    const h = b.hire || {};
+    const days = (v, label, min) => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < min) throw badRequest(`${label} must be a whole number of ${min} or more`);
+      return n;
+    };
+    out.hire = {
+      firstPeriodDays: days(h.firstPeriodDays, 'First hire period (days)', 1),
+      firstDueDays: days(h.firstDueDays, 'First hire due (days after delivery)', 0),
+      nextPeriodDays: days(h.nextPeriodDays, 'Later hire period (days)', 1),
+      payBeforeDays: days(h.payBeforeDays, 'Later hire due (days before the paid period ends)', 0),
+    };
+    const any = Object.values(out.hire).some((v) => v !== null);
+    if (any && (!out.hire.firstPeriodDays || !out.hire.nextPeriodDays)) {
+      throw badRequest('Hire terms: enter both the first hire period and the later hire period, or leave all hire fields empty');
+    }
+  }
   if (has(b, 'bunker')) {
     const k = b.bunker || {};
     const prev = (current && current.bunker) || {};

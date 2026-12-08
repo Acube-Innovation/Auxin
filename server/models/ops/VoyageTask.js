@@ -30,6 +30,14 @@ const voyageTaskSchema = new mongoose.Schema({
     until: { type: String, enum: [...ANCHOR_EVENT_VALUES, null], default: null },
   },
   recurrenceIndex: { type: Number, default: null },                   // 0, 1, 2 … for recurring tasks
+  // Hire payment tasks of a voyage with hire terms: the period this payment covers (services/ops/hireSchedule.js)
+  hire: {
+    kind: { type: String, enum: ['FIRST', 'REGULAR', 'BALANCE', 'DAILY', null], default: null },
+    from: localDate,                                                  // first day covered
+    to: localDate,                                                    // paid up to (the next period starts this day)
+    days: { type: Number, default: null },
+    paidUpToSet: { type: Boolean, default: false },                   // "paid up to" entered by hand: the period stays
+  },
 
   dueDate: localDate,                                                 // null while the key date is unknown
   dueOverridden: { type: Boolean, default: false },                   // user set the due date by hand

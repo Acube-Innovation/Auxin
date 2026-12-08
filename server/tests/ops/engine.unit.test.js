@@ -80,6 +80,63 @@ test('recurring hire payment: every 15 days from delivery until re-delivery', ()
   assert.equal(engine.dueDateFor(hire, longer, null, calls, 3), null); // after re-delivery
 });
 
+test('re-delivery (client change 8-Dec-2026): actual, else last discharge port ATD / ETS / ETC, else the fixture estimate', () => {
+  const r = (v, pcs) => { const x = engine.redeliveryOf(v, pcs); return [x.source, engine.computeDueDate(x.at, x.zone, 0)]; };
+  // Kakinada has only an ETA in this fixture: the estimate is used
+  assert.deepEqual(r(voyage, calls), ['ESTIMATE', '2026-07-27']);
+  const kakEtc = { ...kakinada, planned: { ...kakinada.planned, etc: at('2026-07-24T19:00', KOLKATA) } };
+  assert.deepEqual(r(voyage, [salalah, kochi, kakEtc]), ['LAST_DP_ETC', '2026-07-24']);
+  const kakEts = { ...kakEtc, planned: { ...kakEtc.planned, ets: at('2026-07-25T02:00', KOLKATA) } };
+  assert.deepEqual(r(voyage, [salalah, kochi, kakEts]), ['LAST_DP_ETS', '2026-07-25']);
+  assert.equal(engine.dueDateFor(rule('REDELIVERY', -15), voyage, null, [salalah, kochi, kakEts]), '2026-07-10');
+  const kakAtd = { ...kakEts, actual: { atd: at('2026-07-26T08:00', KOLKATA) } };
+  assert.deepEqual(r(voyage, [salalah, kochi, kakAtd]), ['LAST_DP_ATD', '2026-07-26']);
+  // The last DISCHARGING call counts (not a later bunkering call), and a cancelled one is skipped
+  const bunkerAfter = { _id: 'pc4', seq: 4, type: 'BUNKERING', timeZone: KOLKATA, planned: { ets: at('2026-07-30T00:00', KOLKATA) }, actual: {} };
+  assert.deepEqual(r(voyage, [salalah, kochi, kakEts, bunkerAfter]), ['LAST_DP_ETS', '2026-07-25']);
+  const cancelledDp = { _id: 'pc5', seq: 5, type: 'DISCHARGING', status: 'CANCELLED', timeZone: KOLKATA, planned: { ets: at('2026-08-09T00:00', KOLKATA) }, actual: {} };
+  assert.deepEqual(r(voyage, [salalah, kochi, kakEts, cancelledDp]), ['LAST_DP_ETS', '2026-07-25']);
+  // An actual re-delivery entered by hand wins
+  const done = { ...voyage, redelivery: { ...voyage.redelivery, actual: at('2026-07-28T10:00', KOLKATA) } };
+  assert.deepEqual(r(done, [salalah, kochi, kakAtd]), ['ACTUAL', '2026-07-28']);
+});
+
+test('hire schedule: first period, later periods paid in advance, balance to re-delivery, then day by day', () => {
+  const { hireSchedule, termsOf, nameOf } = require('../../services/ops/hireSchedule');
+  const kakEts = (d) => ({ ...kakinada, planned: { ...kakinada.planned, ets: at(`${d}T12:00`, KOLKATA) } });
+  const v = { ...voyage, hire: { firstPeriodDays: 20, firstDueDays: 3, nextPeriodDays: 10, payBeforeDays: 1 } };
+  assert.equal(termsOf(voyage), null, 'no terms: the template cycle is used');
+  assert.equal(hireSchedule(voyage, calls), null);
+  const rows = (list) => list.map((e) => [e.kind, e.from, e.to, e.days, e.dueDate]);
+  // Delivery 05-Jul, re-delivery 12-Aug: 20 days, then 10, then the 3-day balance
+  assert.deepEqual(rows(hireSchedule(v, [salalah, kochi, kakEts('2026-08-12')])), [
+    ['FIRST', '2026-07-05', '2026-07-25', 20, '2026-07-08'],
+    ['REGULAR', '2026-07-25', '2026-08-04', 10, '2026-07-24'],
+    ['BALANCE', '2026-08-04', '2026-08-12', 8, '2026-08-03'],
+  ]);
+  // Payment #3 Done as the balance; re-delivery moves to 14-Aug: two day-by-day payments follow
+  const tasks = [
+    { recurrenceIndex: 0, status: 'DONE', dueDate: '2026-07-08', hire: { kind: 'FIRST', from: '2026-07-05', to: '2026-07-25' } },
+    { recurrenceIndex: 1, status: 'DONE', dueDate: '2026-07-24', hire: { kind: 'REGULAR', from: '2026-07-25', to: '2026-08-04' } },
+    { recurrenceIndex: 2, status: 'DONE', dueDate: '2026-08-03', hire: { kind: 'BALANCE', from: '2026-08-04', to: '2026-08-12' } },
+  ];
+  assert.deepEqual(rows(hireSchedule(v, [salalah, kochi, kakEts('2026-08-14')], tasks)).slice(3), [
+    ['DAILY', '2026-08-12', '2026-08-13', 1, '2026-08-11'],
+    ['DAILY', '2026-08-13', '2026-08-14', 1, '2026-08-12'],
+  ]);
+  // "Paid up to" entered by hand on an open payment keeps its period; the next one starts from it
+  const manual = [{ recurrenceIndex: 0, status: 'NOT_STARTED', dueDate: '2026-07-08', hire: { kind: 'FIRST', from: '2026-07-05', to: '2026-07-20', paidUpToSet: true } }];
+  assert.deepEqual(rows(hireSchedule(v, [salalah, kochi, kakEts('2026-08-12')], manual)).slice(0, 2), [
+    ['FIRST', '2026-07-05', '2026-07-20', 15, '2026-07-08'],
+    ['REGULAR', '2026-07-20', '2026-07-30', 10, '2026-07-19'],
+  ]);
+  // Defaults: first hire due on delivery day, later ones 1 day before the paid period ends
+  assert.deepEqual(termsOf({ hire: { firstPeriodDays: 15, nextPeriodDays: 15 } }), { firstPeriodDays: 15, firstDueDays: 0, nextPeriodDays: 15, payBeforeDays: 1 });
+  assert.equal(nameOf({ index: 3, kind: 'REGULAR' }), 'Next Hire Payment #4');
+  // Delivery not known yet: nothing to schedule
+  assert.deepEqual(hireSchedule({ ...v, delivery: {} }, calls), []);
+});
+
 test('derived values: overdue, pending, due in, buckets and colours', () => {
   const today = '2026-07-10';
   assert.deepEqual(

@@ -214,7 +214,7 @@ router.get('/:taskId', async (req, res) => {
   } catch (err) { sendError(res, err, 'Error fetching task'); }
 });
 
-// PATCH { status, naReason, startDate, completedDate, dueDate, unlockDueDate, priority, assignedTo, remarks,
+// PATCH { status, naReason, startDate, completedDate, dueDate, unlockDueDate, priority, assignedTo, remarks, hirePaidUpTo,
 //         linkedValue (ISO time recorded on the voyage when the task has a linked field, C5) }
 router.patch('/:taskId', async (req, res) => {
   try {
@@ -232,10 +232,12 @@ router.patch('/:taskId', async (req, res) => {
       await task.save({ session });
 
       let recalc = { movedTasks: [], dueSoon: [] };
-      const needsRecalc = (linked && linked.revision) || req.body.unlockDueDate;
+      // A changed "paid up to", or a hire payment done / re-opened, moves the hire payments after it
+      const hireChanged = changes.some((c) => c.field === 'hirePaidUpTo') || (task.hire && task.hire.from && changes.some((c) => c.field === 'status'));
+      const needsRecalc = (linked && linked.revision) || req.body.unlockDueDate || hireChanged;
       if (needsRecalc) {
         if (linked && linked.actualChanged) await Voyage.updateOne({ _id: voyage._id }, { $set: { vesselStatusOverride: { value: null, setBy: null, setAt: null } } }, { session });
-        recalc = await taskEngine.recalculate(voyage._id, { session, user: req.user, reason: linked && linked.revision ? `Recorded when completing "${task.name}"` : 'Due date unlocked' });
+        recalc = await taskEngine.recalculate(voyage._id, { session, user: req.user, reason: linked && linked.revision ? `Recorded when completing "${task.name}"` : hireChanged ? `Hire paid up to changed on "${task.name}"` : 'Due date unlocked' });
         await taskEngine.refreshVesselStatus(voyage._id, { session });
         if (linked && linked.revision) {
           await DateRevision.create([{ ...linked.revision, voyage: voyage._id, by: req.user._id, reason: `Recorded when completing "${task.name}"`, tasksMoved: recalc.movedTasks.length }], { session });

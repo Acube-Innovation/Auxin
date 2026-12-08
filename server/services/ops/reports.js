@@ -149,7 +149,8 @@ async function dashboard({ voyageFilter, operator = null, tasksFor = null }) {
       operators: (v.operators || []).map((o) => o.employeeName),
       currentPort: call(inPort, 'IN_PORT'),
       nextPort: call(next, 'NEXT'),
-      redelivery: !next ? { at: v.redelivery?.estimated || null, timeZone: v.redelivery?.timeZone || OFFICE_TZ, place: v.redelivery?.place || null } : null,
+      // The re-delivery the tasks use: actual, else the last discharge port's sailing, else the fixture estimate
+      redelivery: !next ? (() => { const r = engine.redeliveryOf(v, calls); return { at: r.at || null, timeZone: r.zone || OFFICE_TZ, place: v.redelivery?.place || null, source: r.source }; })() : null,
       counts: counts.get(String(v._id)),
       checks: checks.get(String(v._id)) || null,
     };

@@ -68,6 +68,14 @@ const voyageSchema = new mongoose.Schema({
   cargo: [cargoSchema],
   delivery: { type: handoverSchema, default: () => ({}) },
   redelivery: { type: handoverSchema, default: () => ({}) },
+  // Hire payment terms (client change 8-Dec-2026). Empty = the "Next Hire Payment" template's fixed cycle.
+  // See services/ops/hireSchedule.js for how the due dates follow from them.
+  hire: {
+    firstPeriodDays: { type: Number, min: 1, default: null },  // the first hire covers this many days from delivery
+    firstDueDays: { type: Number, min: 0, default: null },     // and is due this many days after delivery
+    nextPeriodDays: { type: Number, min: 1, default: null },   // every later hire covers this many days (paid in advance)
+    payBeforeDays: { type: Number, min: 0, default: null },    // due this many days before the paid period ends (empty = 1)
+  },
   bunker: {
     bookedOn: { type: Date, default: null },
     bunkeringDate: { type: Date, default: null },

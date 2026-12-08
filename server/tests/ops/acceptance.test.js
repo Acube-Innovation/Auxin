@@ -137,7 +137,9 @@ test('due dates match the scope §13 examples', async () => {
   assert.equal(taskByCode(t, 'T043').dueDate, '2026-06-30'); // Appoint Loadport Agent
   assert.equal(taskByCode(t, 'T054').dueDate, '2026-07-11'); // Appoint Bunker Port Agent (not 12-Jul as ROUND gives)
   assert.equal(taskByCode(t, 'T100').dueDate, '2026-07-11'); // Appoint Discharge Port Agents
-  assert.equal(taskByCode(t, 'T093').dueDate, '2026-07-12'); // Re-delivery notice 15 days
+  // Re-delivery notice 15 days: re-delivery follows the last discharge port's ETS (Kakinada ETS 24-Jul − 15),
+  // not the estimated re-delivery typed at fixture (27-Jul) — client change 8-Dec-2026
+  assert.equal(taskByCode(t, 'T093').dueDate, '2026-07-09');
   assert.equal(taskByCode(t, 'T127').dueDate, '2026-07-20'); // Next Hire Payment (delivery + 15)
   assert.equal(taskByCode(t, 'T043').name, 'Salalah – Appoint Loadport Agent');
   assert.equal(taskByCode(t, 'T041').bucket, 'AWAITING_DATE'); // bunker not booked yet
@@ -231,14 +233,27 @@ test('access: an operator also sees a voyage where they are assigned a task', as
   assert.equal((await call('GET', '/ops/voyages?status=ALL', null, 'ops1')).data.items.length, 1);
 });
 
-test('voyage-level date change (re-delivery) recalculates the notices and is logged', async () => {
-  const { status, data } = await call('PUT', `/ops/voyages/${ctx.voyage._id}`,
+test('re-delivery follows the last discharge port ETS; the fixture estimate is only the fallback; changes are logged', async () => {
+  // The estimate typed at fixture no longer moves the re-delivery tasks while the discharge port has an ETS
+  const est = await call('PUT', `/ops/voyages/${ctx.voyage._id}`,
     { redelivery: { estimated: iso('2026-07-29T05:30', 'Asia/Kolkata') }, reason: 'Slower discharge' });
-  assert.equal(status, 200, JSON.stringify(data));
-  const moved = new Map(data.movedTasks.map((m) => [m.code, m]));
-  assert.equal(moved.get('T093').to, '2026-07-14'); // 29-Jul − 15
+  assert.equal(est.status, 200, JSON.stringify(est.data));
+  assert.ok(!est.data.movedTasks.some((m) => m.code === 'T093'), 'estimate does not move the notices');
+  assert.equal(est.data.redeliveryUsed.source, 'LAST_DP_ETS');
+  assert.equal(est.data.redeliveryUsed.port, 'Kakinada');
   const revisions = (await call('GET', `/ops/voyages/${ctx.voyage._id}/revisions`)).data;
   assert.ok(revisions.some((r) => r.field === 'redelivery.estimated' && r.reason === 'Slower discharge'));
+
+  // Changing the last discharge port's ETS moves the notices (T093–T099), T121 and T123–T126
+  const r = await call('PUT', `/ops/voyages/${ctx.voyage._id}/port-calls/${ctx.calls.kakinada._id}`,
+    { planned: { ets: iso('2026-07-29T05:30', 'Asia/Kolkata') }, reason: 'Slower discharge' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const moved = new Map(r.data.movedTasks.map((m) => [m.code, m]));
+  assert.equal(moved.get('T093').to, '2026-07-14'); // 29-Jul − 15
+  assert.equal(moved.get('T099').to, '2026-07-28'); // 29-Jul − 1
+  assert.equal(moved.get('T121').to, '2026-07-29'); // re-delivery notice received
+  assert.equal(moved.get('T123').to, '2026-08-05'); // re-delivery + 7
+  assert.equal(moved.get('T125').to, '2026-08-13'); // re-delivery + 15
 });
 
 test('activity feed: activation and key-date changes with reasons, without the automatic task entries', async () => {
@@ -445,9 +460,12 @@ test('daily checklist: entering a linked date ticks its check (D9); a status cha
   await call('PUT', `/ops/voyages/${ctx.voyage._id}/vessel-status`, { value: null });
 });
 
+// Re-delivery of the sample voyage = Kakinada ETS (last discharge port)
+const setRedelivery = (date) => call('PUT', `/ops/voyages/${ctx.voyage._id}/port-calls/${ctx.calls.kakinada._id}`, { planned: { ets: iso(`${date}T12:00`, 'Asia/Kolkata') } });
+
 test('recurring hire payment: repeats generated up to a week ahead until re-delivery; a shorter cycle closes the extra ones', async () => {
   const { DateTime } = require('luxon');
-  const r = await call('PUT', `/ops/voyages/${ctx.voyage._id}`, { redelivery: { estimated: iso('2026-12-31T12:00', 'Asia/Kolkata') } });
+  const r = await setRedelivery('2026-12-31');
   assert.equal(r.status, 200, JSON.stringify(r.data));
   const hire = async () => (await call('GET', checksUrl())).data.recurring;
   let list = await hire();
@@ -467,11 +485,66 @@ test('recurring hire payment: repeats generated up to a week ahead until re-deli
 
   // Re-delivery 10 days after the first payment: only #1 (and #2 if inside) stay open
   const end = DateTime.fromISO(first.dueDate).plus({ days: 10 }).toISODate();
-  await call('PUT', `/ops/voyages/${ctx.voyage._id}`, { redelivery: { estimated: iso(`${end}T12:00`, 'Asia/Kolkata') } });
+  await setRedelivery(end);
   list = await hire();
   assert.equal(list.length, expected.length);
   assert.ok(list.filter((t) => t.recurrenceIndex > 0).every((t) => t.status === 'NA' && /recurring cycle/.test(t.naReason)));
   assert.equal(list[0].status, 'NOT_STARTED');
+});
+
+test('hire terms (client change 8-Dec-2026): first period, due after delivery, later periods in advance, balance, day by day', async () => {
+  const hire = async () => (await call('GET', checksUrl())).data.recurring.filter((t) => t.status !== 'NA');
+  const plan = async () => (await call('GET', `/ops/voyages/${ctx.voyage._id}`)).data.hirePlan;
+  const brief = (list) => list.map((t) => [t.baseName, t.dueDate, t.hire.kind, t.hire.from, t.hire.to]);
+  await setRedelivery('2026-08-02');
+
+  // Delivery 05-Jul. First 10 days, due 3 days after delivery; then 10 days in advance, due 1 day before the paid period ends
+  const bad = await call('PUT', `/ops/voyages/${ctx.voyage._id}`, { hire: { firstPeriodDays: 10 } });
+  assert.equal(bad.status, 400, 'both periods are needed');
+  const r = await call('PUT', `/ops/voyages/${ctx.voyage._id}`, { hire: { firstPeriodDays: 10, firstDueDays: 3, nextPeriodDays: 10, payBeforeDays: 1 } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.hirePlan.payments.map((p) => [p.kind, p.from, p.to, p.days, p.dueDate]), [
+    ['FIRST', '2026-07-05', '2026-07-15', 10, '2026-07-08'],
+    ['REGULAR', '2026-07-15', '2026-07-25', 10, '2026-07-14'],
+    ['BALANCE', '2026-07-25', '2026-08-02', 8, '2026-07-24'], // less than 10 days left: only up to re-delivery
+  ]);
+  // The tasks follow; #2 and #3, closed by the shorter cycle of the previous test, are opened again
+  assert.deepEqual(brief(await hire()), [
+    ['Next Hire Payment', '2026-07-08', 'FIRST', '2026-07-05', '2026-07-15'],
+    ['Next Hire Payment #2', '2026-07-14', 'REGULAR', '2026-07-15', '2026-07-25'],
+    ['Hire balance to re-delivery (#3)', '2026-07-24', 'BALANCE', '2026-07-25', '2026-08-02'],
+  ]);
+
+  // #1 paid for 8 days only: the next payments start from the "paid up to" date
+  let list = await hire();
+  const notHire = await patchTask(taskByCode(await freshTasks(), 'T001')._id, { hirePaidUpTo: '2026-07-13' });
+  assert.equal(notHire.status, 400);
+  assert.equal((await patchTask(list[0]._id, { hirePaidUpTo: '2026-07-05' })).status, 400, 'must be after the start of the period');
+  const paid = await patchTask(list[0]._id, { status: 'DONE', hirePaidUpTo: '2026-07-13' });
+  assert.equal(paid.status, 200, JSON.stringify(paid.data));
+  assert.equal(paid.data.task.hire.days, 8);
+  assert.deepEqual(brief(await hire()).slice(1), [
+    ['Next Hire Payment #2', '2026-07-12', 'REGULAR', '2026-07-13', '2026-07-23'],
+    ['Next Hire Payment #3', '2026-07-22', 'REGULAR', '2026-07-23', '2026-08-02'], // exactly 10 days left: a full period
+  ]);
+
+  // #2 and #3 paid; the vessel is late (re-delivery 05-Aug): the 3 days left are a balance payment
+  list = await hire();
+  for (const t of list.slice(1)) assert.equal((await patchTask(t._id, { status: 'DONE' })).status, 200);
+  await setRedelivery('2026-08-05');
+  list = await hire();
+  assert.deepEqual(brief(list).slice(3), [['Hire balance to re-delivery (#4)', '2026-08-01', 'BALANCE', '2026-08-02', '2026-08-05']]);
+
+  // Balance paid, and the vessel is later still (07-Aug): hire is paid day by day in advance
+  assert.equal((await patchTask(list[3]._id, { status: 'DONE' })).status, 200);
+  await setRedelivery('2026-08-07');
+  assert.deepEqual(brief(await hire()).slice(4), [
+    ['Hire day by day (#5)', '2026-08-04', 'DAILY', '2026-08-05', '2026-08-06'],
+    ['Hire day by day (#6)', '2026-08-05', 'DAILY', '2026-08-06', '2026-08-07'],
+  ]);
+  const p = await plan();
+  assert.deepEqual(p.payments.map((x) => x.status), ['DONE', 'DONE', 'DONE', 'DONE', 'NOT_STARTED', 'NOT_STARTED']);
+  assert.equal(p.payments[0].paidUpToSet, true);
 });
 
 // ------------------------------------------------------------------ step 9: scheduled jobs, reminders, digest, escalation
@@ -560,11 +633,13 @@ test('ETA change: assignees other than the editor are told which of their tasks 
   const Notification = require('../../models/Notification');
   const User = require('../../models/User');
   const ops1 = await User.findOne({ username: 'ops1' });
-  // (the port calls all have actual arrivals by now, so a planned ETA no longer moves anything: change re-delivery)
+  // (the port calls all have actual arrivals by now, so a planned ETA no longer moves anything: change the
+  //  last discharge port's ETS, which is the re-delivery the tasks use)
   const v = (await call('GET', `/ops/voyages/${ctx.voyage._id}`)).data;
   const before = await Notification.countDocuments({ userId: ops1._id, 'payload.type': 'ops-eta-change' });
-  const r = await call('PUT', `/ops/voyages/${ctx.voyage._id}`,
-    { redelivery: { estimated: new Date(new Date(v.redelivery.estimated).getTime() + 5 * 86400000).toISOString() }, reason: 'Slow discharge' });
+  const kak = v.portCalls.find((p) => p._id === ctx.calls.kakinada._id);
+  const r = await call('PUT', `/ops/voyages/${ctx.voyage._id}/port-calls/${kak._id}`,
+    { planned: { ets: new Date(new Date(kak.planned.ets).getTime() + 5 * 86400000).toISOString() }, reason: 'Slow discharge' });
   assert.ok(r.data.movedTasks.length > 0);
   let n = before;
   for (let i = 0; i < 20 && n === before; i++) {

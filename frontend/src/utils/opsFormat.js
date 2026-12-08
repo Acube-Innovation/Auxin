@@ -172,3 +172,47 @@ export function workedSeconds(task, nowMs = Date.now()) {
 }
 
 export const TIMER_LABEL = { RUNNING: "Running", HELD: "On hold", STOPPED: "Stopped" };
+
+// ---------------------------------------------------------------- re-delivery and hire (client change 8-Dec-2026)
+// Where the re-delivery date used by the tasks comes from (voyage.redeliveryUsed.source)
+export const REDELIVERY_SOURCE_LABEL = {
+  ACTUAL: "actual re-delivery",
+  LAST_DP_ATD: "ATD of the last discharge port",
+  LAST_DP_ETS: "ETS of the last discharge port",
+  LAST_DP_ETC: "ETC of the last discharge port (no ETS yet)",
+  ESTIMATE: "estimated re-delivery (no discharge port ETS yet)",
+};
+
+export const HIRE_KIND_LABEL = { FIRST: "First hire", REGULAR: "Hire in advance", BALANCE: "Balance to re-delivery", DAILY: "Day by day" };
+
+const daysText = (n) => `${n} day${Number(n) === 1 ? "" : "s"}`;
+
+// "First 10 days, due 3 days after delivery; then 10 days in advance, due 1 day before the paid period ends"
+export function hireTermsText(t) {
+  if (!t) return "";
+  const firstDue = Number(t.firstDueDays) ? `due ${daysText(t.firstDueDays)} after delivery` : "due on delivery";
+  const before = Number(t.payBeforeDays) ? `due ${daysText(t.payBeforeDays)} before the paid period ends` : "due on the day the paid period ends";
+  return `First ${daysText(t.firstPeriodDays)}, ${firstDue}; then ${daysText(t.nextPeriodDays)} in advance, ${before}`;
+}
+
+// First payments from the terms and a delivery date (preview in the wizard). Mirrors the server's hireSchedule.
+export function hirePreview(terms, deliveryDate, redeliveryDate, count = 4) {
+  const first = Number(terms.firstPeriodDays);
+  const next = Number(terms.nextPeriodDays);
+  if (!first || !next || !deliveryDate) return [];
+  const due0 = Number(terms.firstDueDays || 0);
+  const before = terms.payBeforeDays === "" || terms.payBeforeDays == null ? 1 : Number(terms.payBeforeDays);
+  const out = [{ kind: "FIRST", from: deliveryDate, to: addDays(deliveryDate, first), days: first, dueDate: addDays(deliveryDate, due0) }];
+  while (out.length < count) {
+    const prev = out[out.length - 1];
+    const from = prev.to;
+    if (redeliveryDate && from >= redeliveryDate) break;
+    const left = redeliveryDate ? Math.round((Date.parse(redeliveryDate) - Date.parse(from)) / 86400000) : Infinity;
+    const kind = prev.kind === "BALANCE" || prev.kind === "DAILY" ? "DAILY" : left < next ? "BALANCE" : "REGULAR";
+    const days = kind === "DAILY" ? 1 : kind === "BALANCE" ? left : next;
+    let dueDate = addDays(from, -before);
+    if (dueDate < prev.dueDate) dueDate = prev.dueDate;
+    out.push({ kind, from, to: addDays(from, days), days, dueDate });
+  }
+  return out;
+}

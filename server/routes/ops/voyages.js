@@ -17,6 +17,7 @@ const access = require('../../services/ops/accessScope');
 const taskEngine = require('../../services/ops/taskEngine');
 const etaAlerts = require('../../services/ops/etaAlerts');
 const engine = require('../../services/ops/dueDateEngine');
+const hire = require('../../services/ops/hireSchedule');
 const { applySuggestions, manualFlagsFromInput } = require('../../services/ops/suggestions');
 const { effectiveVesselStatus } = require('../../services/ops/vesselStatus');
 const { generateRecurring } = require('../../services/ops/recurring');
@@ -118,6 +119,30 @@ async function taskSummary(voyageId) {
   return summary;
 }
 
+// The re-delivery date the tasks use, and where it comes from (shown on the Overview)
+function redeliveryUsed(voyage, portCalls) {
+  const r = engine.redeliveryOf(voyage, portCalls, 'BEST');
+  return { at: r.at || null, timeZone: r.zone, source: r.source, port: r.portCall && r.portCall.port ? r.portCall.port.name : null };
+}
+
+// Hire payments of a voyage with hire terms: the whole schedule with the task of each payment (when created)
+async function hirePlanOf(voyage, portCalls) {
+  if (!hire.termsOf(voyage)) return null;
+  const tasks = await VoyageTask.find({ voyage: voyage._id, code: hire.HIRE_TASK_CODE, recurrenceIndex: { $ne: null } })
+    .select('name baseName status dueDate recurrenceIndex hire').lean();
+  const plan = hire.hireSchedule(voyage, portCalls, tasks) || [];
+  const byIndex = new Map(tasks.filter((t) => t.status !== 'NA').map((t) => [t.recurrenceIndex, t]));
+  const end = engine.redeliveryOf(voyage, portCalls, 'BEST').at;
+  return {
+    terms: hire.termsOf(voyage),
+    openEnded: !end, // re-delivery not known: only the first payments are listed
+    payments: plan.slice(0, end ? plan.length : 12).map((e) => {
+      const t = byIndex.get(e.index);
+      return { ...e, name: t ? t.baseName || t.name : hire.nameOf(e), taskId: t ? t._id : null, status: t ? t.status : null, paidUpToSet: Boolean(t && t.hire && t.hire.paidUpToSet) };
+    }),
+  };
+}
+
 async function populatedVoyage(id, user) {
   const voyage = await Voyage.findById(id)
     .populate('vessel', 'name imo type dwt flag yearBuilt isActive')
@@ -141,6 +166,8 @@ async function populatedVoyage(id, user) {
   return {
     ...voyage,
     portCalls,
+    redeliveryUsed: redeliveryUsed(voyage, portCalls),
+    hirePlan: await hirePlanOf(voyage, portCalls),
     vesselStatusShown: effectiveVesselStatus(voyage, portCalls),
     tasks: voyage.status === 'DRAFT' ? null : await taskSummary(id),
     permissions: await access.permissionsFor(user, voyage),
@@ -402,6 +429,7 @@ router.post('/:id/clone', async (req, res) => {
       delivery: handover(src.delivery),
       redelivery: handover(src.redelivery),
       bunker: { supplier: src.bunker?.supplier || null, grade: src.bunker?.grade || '', quantity: src.bunker?.quantity ?? null },
+      hire: src.hire || {},
       copiedFrom: source._id,
       remarks: `Copied from ${source.voyageNo}`,
       createdBy: req.user._id,

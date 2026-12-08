@@ -13,6 +13,7 @@ const dailyChecks = require('./dailyChecks');
 const { generateRecurring } = require('./recurring');
 const { DateTime } = require('luxon');
 const { stopOnClose } = require('./taskTimer');
+const hire = require('./hireSchedule');
 
 const OPEN = ['NOT_STARTED', 'INITIATED', 'AWAITING'];
 const idOf = (v) => (v ? String(v._id || v) : null);
@@ -67,6 +68,7 @@ async function buildTemplateTasks(voyage, portCalls, { session, onlyPortCall = n
   const templates = await TaskTemplate.find({ isActive: true }).session(session || null).lean();
   const activeCalls = portCalls.filter((pc) => pc.status !== 'CANCELLED');
   const assignees = await assigneeResolver(voyage, session);
+  const hirePlan = hire.hireSchedule(voyage, portCalls); // null when the voyage has no hire terms
   const tasks = [];
 
   for (const t of templates) {
@@ -104,6 +106,13 @@ async function buildTemplateTasks(voyage, portCalls, { session, onlyPortCall = n
         _stage: { _id: stage._id, code: stage.code, name: stage.name, order: stage.order, scope: stage.scope },
         _portCall: pc ? { _id: pc._id, seq: pc.seq, type: pc.type, port: portName } : null,
       });
+      // Hire payment of a voyage with hire terms: due date and period from the schedule
+      const created = tasks[tasks.length - 1];
+      if (hirePlan && hire.isHireTask(created)) {
+        const first = hirePlan[0] || null;
+        created.dueDate = first ? first.dueDate : null;
+        created.hire = first ? { kind: first.kind, from: first.from, to: first.to, days: first.days, paidUpToSet: false } : { kind: 'FIRST' };
+      }
     }
   }
   return tasks.sort((a, b) => a.sortKey - b.sortKey);
@@ -239,6 +248,9 @@ async function recalculate(voyageId, { session, user = null, reason = '' } = {})
   const now = new Date();
   const moved = [];
   const ops = [];
+  // Hire payments follow the voyage's hire terms (all payments, Done ones included, fix the schedule)
+  const hireTasks = await VoyageTask.find({ voyage: voyage._id, code: hire.HIRE_TASK_CODE, recurrenceIndex: { $ne: null } }).session(session || null).lean();
+  const hirePlan = hire.hireSchedule(voyage, portCalls, hireTasks);
 
   for (const t of tasks) {
     const pc = t.portCall ? callById.get(idOf(t.portCall)) : null;
@@ -248,8 +260,21 @@ async function recalculate(voyageId, { session, user = null, reason = '' } = {})
       const key = sortKeyOf(stageOrder.get(idOf(t.stage)), pc, { sortOrder: t.sortKey % 1e4 });
       if (key !== t.sortKey) update.sortKey = key;
     }
+    const planned = hirePlan && hire.isHireTask(t) && t.recurrenceIndex !== null ? (hirePlan[t.recurrenceIndex] || null) : undefined;
+    if (planned) {
+      // Period of the payment (and its name, e.g. a full payment that became the balance to re-delivery)
+      const h = t.hire || {};
+      if (!h.paidUpToSet && (h.kind !== planned.kind || h.from !== planned.from || h.to !== planned.to)) {
+        update.hire = { kind: planned.kind, from: planned.from, to: planned.to, days: planned.days, paidUpToSet: false };
+        const label = hire.nameOf(planned, t.recurrenceIndex === 0 ? t.baseName : 'Next Hire Payment');
+        if (t.recurrenceIndex > 0 && label !== t.baseName) {
+          update.baseName = label;
+          update.name = t.portCall && t.name.includes(' – ') ? `${t.name.split(' – ')[0]} – ${label}` : label;
+        }
+      }
+    }
     if (!t.dueOverridden && t.anchor && t.anchor.event) {
-      const next = engine.dueDateFor(t, voyage, pc, portCalls, t.recurrenceIndex);
+      const next = planned !== undefined ? (planned ? planned.dueDate : null) : engine.dueDateFor(t, voyage, pc, portCalls, t.recurrenceIndex);
       // A repeat that now falls after the end of its cycle is closed by generateRecurring below
       if (t.recurrenceIndex > 0 && next === null && t.dueDate) continue;
       if (next !== t.dueDate) {

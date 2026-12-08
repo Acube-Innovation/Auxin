@@ -23,18 +23,41 @@ function bunkerCallOf(voyage, portCalls) {
   return calls.find((pc) => idOf(pc) === linked) || calls.find((pc) => pc.type === 'BUNKERING') || null;
 }
 
+// The last discharging port call of the rotation (not cancelled), or null
+function lastDischargeCall(portCalls) {
+  const calls = (portCalls || []).filter((pc) => pc.status !== 'CANCELLED' && pc.type === 'DISCHARGING');
+  return calls.length ? calls.reduce((a, c) => (Number(c.seq) > Number(a.seq) ? c : a)) : null;
+}
+
+// The re-delivery date the tasks use (client change 8-Dec-2026): the actual re-delivery once entered; otherwise
+// the sailing of the last discharge port (ATD once sailed, else ETS, else ETC); otherwise the estimated
+// re-delivery entered at fixture. Returns { at, zone, source, portCall } — source says which one was used.
+function redeliveryOf(voyage, portCalls, basis = 'BEST') {
+  const r = voyage.redelivery || {};
+  const zone = r.timeZone || OFFICE_TZ;
+  if (basis !== 'ESTIMATE' && r.actual) return { at: r.actual, zone, source: 'ACTUAL', portCall: null };
+  const dp = lastDischargeCall(portCalls);
+  if (dp) {
+    const a = dp.actual || {};
+    const p = dp.planned || {};
+    if (basis !== 'ESTIMATE' && a.atd) return { at: a.atd, zone: dp.timeZone, source: 'LAST_DP_ATD', portCall: dp };
+    if (basis !== 'ACTUAL' && (p.ets || p.etc)) return { at: p.ets || p.etc, zone: dp.timeZone, source: p.ets ? 'LAST_DP_ETS' : 'LAST_DP_ETC', portCall: dp };
+  }
+  if (basis === 'ACTUAL') return { at: null, zone, source: null, portCall: null };
+  return { at: r.estimated || null, zone, source: r.estimated ? 'ESTIMATE' : null, portCall: null };
+}
+
 // Resolve a key date to { at: Date|null, zone } for a task. portCall is the task's own port call (or null).
 function resolveAnchor(event, basis, voyage, portCall, portCalls) {
   const b = basis || 'BEST';
   const f = voyage.fixture || {};
   const d = voyage.delivery || {};
-  const r = voyage.redelivery || {};
   const pc = portCall || null;
   switch (event) {
     case 'CARGO_FIXED': return { at: f.cargoFixedAt || null, zone: OFFICE_TZ };
     case 'VESSEL_FIXED': return { at: f.vesselFixedAt || null, zone: OFFICE_TZ };
     case 'DELIVERY': return { at: pick(d.actual, d.estimated, b), zone: d.timeZone || OFFICE_TZ };
-    case 'REDELIVERY': return { at: pick(r.actual, r.estimated, b), zone: r.timeZone || OFFICE_TZ };
+    case 'REDELIVERY': { const r = redeliveryOf(voyage, portCalls, b); return { at: r.at, zone: r.zone }; }
     case 'BUNKER_BOOKED': return { at: (voyage.bunker && voyage.bunker.bookedOn) || null, zone: OFFICE_TZ };
     case 'BUNKERING_DATE': {
       // The task's own bunkering call if it has one, else the voyage's bunkering call
@@ -135,5 +158,5 @@ function derive(task, today = todayIn()) {
 }
 
 module.exports = {
-  resolveAnchor, computeDueDate, dueDateFor, recurrenceEnd, recurringDueDates, bunkerCallOf, derive, todayIn, daysBetween,
+  resolveAnchor, redeliveryOf, lastDischargeCall, computeDueDate, dueDateFor, recurrenceEnd, recurringDueDates, bunkerCallOf, derive, todayIn, daysBetween,
 };
