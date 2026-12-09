@@ -14,6 +14,7 @@ const { generateRecurring } = require('./recurring');
 const { DateTime } = require('luxon');
 const { stopOnClose } = require('./taskTimer');
 const hire = require('./hireSchedule');
+const { ANCHOR_EVENTS } = require('./constants');
 
 const OPEN = ['NOT_STARTED', 'INITIATED', 'AWAITING'];
 const idOf = (v) => (v ? String(v._id || v) : null);
@@ -151,6 +152,10 @@ function buildAdhocTask(input, voyage, portCalls, stagesById, user) {
   const pc = input.portCall ? portCalls.find((p) => idOf(p) === idOf(input.portCall)) : null;
   if (input.portCall && !pc) throw badRequest(`Ad-hoc task "${name}": port call not found in this voyage`);
   const stage = input.stage ? stagesById.get(idOf(input.stage)) : null;
+  if (input.stage && !stage) throw badRequest(`Ad-hoc task "${name}": stage not found`);
+  if (stage && stage.scope === 'PORT_CALL' && pc && pc.type !== stage.portType) {
+    throw badRequest(`Ad-hoc task "${name}": the stage "${stage.name}" is for ${String(stage.portType).toLowerCase()} ports; choose a matching port call`);
+  }
   let dueDate = null;
   let dueOverridden = false;
   let anchor = { event: null, basis: 'BEST' };
@@ -160,8 +165,13 @@ function buildAdhocTask(input, voyage, portCalls, stagesById, user) {
     dueDate = input.dueDate;
     dueOverridden = true;
   } else if (input.anchor && input.anchor.event) {
+    const ev = ANCHOR_EVENTS.find((e) => e.value === input.anchor.event);
+    if (!ev) throw badRequest(`Ad-hoc task "${name}": unknown key date "${input.anchor.event}"`);
+    if (ev.scope === 'PORT_CALL' && !pc) throw badRequest(`Ad-hoc task "${name}": "${ev.label}" needs a port call; choose the port call`);
+    const off = input.offsetDays === undefined || input.offsetDays === null || input.offsetDays === '' ? 0 : Number(input.offsetDays);
+    if (!Number.isInteger(off)) throw badRequest(`Ad-hoc task "${name}": days from the key date must be a whole number`);
     anchor = { event: input.anchor.event, basis: input.anchor.basis || 'BEST' };
-    offsetDays = parseInt(input.offsetDays, 10) || 0;
+    offsetDays = off;
     dueDate = engine.dueDateFor({ anchor, offsetDays }, voyage, pc, portCalls);
   }
   const priority = ['HIGH', 'MEDIUM', 'LOW'].includes(input.priority) ? input.priority : 'MEDIUM';

@@ -361,6 +361,26 @@ test('bulk change, ad-hoc task on an active voyage, my tasks across voyages', as
   assert.equal(add.data.assignedTo[0].employeeName, 'Test Op Two');
   assert.equal((await call('POST', `/ops/voyages/${ctx.voyage._id}/tasks`, { name: '' })).status, 400);
 
+  // Stages carry the key date their templates count from; a task added to "Once Bunker Booked" uses Bunker booked
+  const stages = (await call('GET', '/ops/stages')).data;
+  const stageBy = (code) => stages.find((s) => s.code === code);
+  assert.equal(stageBy('BUNKER_BOOKED').keyDate, 'BUNKER_BOOKED');
+  assert.equal(stageBy('PRE_ARRIVAL_LP').keyDate, 'ARRIVAL');
+  assert.equal(stageBy('AFTER_SAILING_DP').keyDate, 'SAILING');
+  const viaRule = await call('POST', `/ops/voyages/${ctx.voyage._id}/tasks`, { name: 'Bunker Non Lien Notice', stage: stageBy('BUNKER_BOOKED')._id, anchor: { event: 'BUNKER_BOOKED' }, offsetDays: 0 });
+  assert.equal(viaRule.status, 201, JSON.stringify(viaRule.data));
+  assert.equal(viaRule.data.anchor.event, 'BUNKER_BOOKED');
+  assert.equal(viaRule.data.dueOverridden, false);
+  // A port key date needs a port call; a port-call stage needs a port call of its type; whole days only
+  const bad = async (body) => (await call('POST', `/ops/voyages/${ctx.voyage._id}/tasks`, { name: 'x', ...body })).status;
+  assert.equal(await bad({ anchor: { event: 'ARRIVAL' } }), 400);
+  assert.equal(await bad({ anchor: { event: 'NOT_A_DATE' } }), 400);
+  assert.equal(await bad({ anchor: { event: 'DELIVERY' }, offsetDays: 1.5 }), 400);
+  assert.equal(await bad({ stage: stageBy('AT_LP')._id, portCall: ctx.calls.kakinada._id, anchor: { event: 'ARRIVAL' } }), 400);
+  const atLp = await call('POST', `/ops/voyages/${ctx.voyage._id}/tasks`, { name: 'Check draft survey', stage: stageBy('AT_LP')._id, portCall: ctx.calls.salalah._id, anchor: { event: 'ARRIVAL' }, offsetDays: 1 });
+  assert.equal(atLp.status, 201, JSON.stringify(atLp.data));
+  assert.ok(atLp.data.dueDate, 'Salalah has an ETA, so the due date is known');
+
   const mine = (await call('GET', '/ops/tasks/mine', null, 'ops2')).data;
   const names = mine.tasks.map((t) => t.baseName || t.name);
   assert.ok(names.includes('Send cargo docs to bank'));

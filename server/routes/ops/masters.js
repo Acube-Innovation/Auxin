@@ -166,7 +166,19 @@ router.get('/stages', async (req, res) => {
     const stages = await OpsStage.find().sort({ order: 1 }).lean();
     const counts = await TaskTemplate.aggregate([{ $group: { _id: '$stage', total: { $sum: 1 }, active: { $sum: { $cond: ['$isActive', 1, 0] } } } }]);
     const byStage = new Map(counts.map((c) => [String(c._id), c]));
-    res.json(stages.map((s) => ({ ...s, templateCount: byStage.get(String(s._id))?.total || 0, activeTemplateCount: byStage.get(String(s._id))?.active || 0 })));
+    // keyDate: the key date most active templates of the stage count from (e.g. "Once Bunker Booked" → Bunker booked).
+    // Pre-fills the due rule when a task is added to the stage by hand.
+    const anchors = await TaskTemplate.aggregate([
+      { $match: { isActive: true } },
+      { $group: { _id: { stage: '$stage', event: '$anchor.event' }, n: { $sum: 1 } } },
+      { $sort: { n: -1, '_id.event': 1 } },
+    ]);
+    const keyDate = new Map();
+    for (const a of anchors) if (!keyDate.has(String(a._id.stage))) keyDate.set(String(a._id.stage), a._id.event);
+    res.json(stages.map((s) => ({
+      ...s, templateCount: byStage.get(String(s._id))?.total || 0, activeTemplateCount: byStage.get(String(s._id))?.active || 0,
+      keyDate: keyDate.get(String(s._id)) || null,
+    })));
   } catch (err) { sendError(res, err, 'Error fetching stages'); }
 });
 
